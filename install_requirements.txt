@@ -1,0 +1,37 @@
+# ── AQI Forecasting Model — Local Requirements ──────────────────────────────
+# Run this ONE command to install everything:
+#
+#   pip install -r install_requirements.txt
+#
+# Or copy-paste the block at the bottom into your terminal.
+# Python 3.10 or 3.11 recommended (TensorFlow 2.x doesn't support 3.12 well).
+# ----------------------------------------------------------------------------
+
+# Core data
+numpy==1.26.4          # pinned — newer numpy breaks TensorFlow internals
+pandas
+scipy
+
+# Visualisation
+matplotlib
+seaborn
+plotly
+
+# Machine learning
+scikit-learn
+xgboost
+shap
+
+# Time-series / ARIMA
+statsmodels
+pmdarima
+
+# Deep learning
+tensorflow                        # pulls in keras automatically
+tensorflow-model-optimization     # pruning/quantization bonus cell
+
+# API skeleton (deployment cell only — not needed to train the model)
+fastapi
+uvicorn
+pydantic
+requests

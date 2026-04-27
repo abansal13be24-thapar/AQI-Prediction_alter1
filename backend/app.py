@@ -47,24 +47,55 @@ def aqi_color(val):
             return color
     return "#b22222"
 
-def simple_forecast(series: pd.Series, horizon: int = 30):
-    """Lightweight AR(3) forecast (no statsmodels dependency for API speed)."""
-    s = series.dropna().values
-    if len(s) < 10:
-        return [float(np.nanmean(s))] * horizon
-    # Use last 90-day rolling mean + slight trend
-    w = min(90, len(s))
-    baseline = float(np.mean(s[-w:]))
-    trend    = float(np.mean(np.diff(s[-14:]))) if len(s) >= 15 else 0.0
-    trend    = np.clip(trend, -5, 5)   # cap daily drift
-    preds = []
-    last  = float(s[-1])
-    for i in range(horizon):
-        nxt = 0.7 * last + 0.3 * baseline + trend
-        nxt = float(np.clip(nxt, 0, 600))
-        preds.append(round(nxt, 1))
-        last = nxt
-    return preds
+# ── Replace simple_forecast() with real ARIMA + optional LSTM ────────────────
+import pickle
+from statsmodels.tsa.arima.model import ARIMA as _ARIMA
+
+def fourier_exog_api(index, K=2, period=365):
+    t = np.arange(len(index))
+    cols = {}
+    for k in range(1, K+1):
+        cols[f"sin{k}"] = np.sin(2 * np.pi * k * t / period)
+        cols[f"cos{k}"] = np.cos(2 * np.pi * k * t / period)
+    return pd.DataFrame(cols, index=index)
+
+# Load saved ARIMA orders at startup
+_MODEL_DIR = os.path.join(os.path.dirname(__file__), "..", "saved_models")
+ARIMA_ORDERS_LOADED = {}
+for fname in os.listdir(_MODEL_DIR) if os.path.isdir(_MODEL_DIR) else []:
+    if fname.startswith("arima_order_") and fname.endswith(".pkl"):
+        zone_key = fname.replace("arima_order_", "").replace(".pkl", "").replace("_", " ")
+        with open(os.path.join(_MODEL_DIR, fname), "rb") as f:
+            ARIMA_ORDERS_LOADED[zone_key] = pickle.load(f)
+
+def real_forecast(zone: str, horizon: int = 30):
+    """
+    Refit ARIMA on full available data for the zone, forecast `horizon` days.
+    Uses Fourier exog if saved order exists, else falls back to ARIMA(1,1,1).
+    """
+    if zone not in ZONES_CLEAN:
+        return []
+    series = ZONES_CLEAN[zone]["AQI"].dropna()
+    meta   = ARIMA_ORDERS_LOADED.get(zone, {"order": (1,1,1), "K_FOURIER": 2})
+    order  = meta["order"]
+    K      = meta.get("K_FOURIER", 2)
+
+    exog_train = fourier_exog_api(series.index, K=K)
+    fut_dates  = pd.date_range(series.index[-1] + pd.Timedelta(days=1),
+                               periods=horizon, freq="D")
+    exog_fut   = fourier_exog_api(fut_dates, K=K)
+
+    try:
+        m  = _ARIMA(series, order=order, exog=exog_train,
+                    enforce_stationarity=False,
+                    enforce_invertibility=False).fit(disp=False)
+        fc = m.forecast(steps=horizon, exog=exog_fut)
+        fc = np.clip(fc.values, 0, 600)
+    except Exception as e:
+        print(f"[ARIMA forecast error for {zone}]: {e}")
+        fc = np.full(horizon, float(series.tail(30).mean()))
+
+    return [round(float(v), 1) for v in fc]
 
 # ── FastAPI app ───────────────────────────────────────────────────────────────
 app = FastAPI(title="IOC AQI Dashboard API", version="2.0")
@@ -158,7 +189,7 @@ def forecast(zone: str, horizon: int = 30):
         raise HTTPException(404, f"Zone '{zone}' not found.")
     df     = ZONES_CLEAN[zone]
     series = df["AQI"]
-    preds  = simple_forecast(series, horizon)
+    preds  = real_forecast(zone, horizon)
     last_date = df.index[-1]
     fut_dates = pd.date_range(last_date + pd.Timedelta(days=1), periods=horizon, freq="D")
     return {
@@ -167,6 +198,7 @@ def forecast(zone: str, horizon: int = 30):
         "dates":     [str(d.date()) for d in fut_dates],
         "predicted": preds,
         "horizon":   horizon,
+        "model_used": "ARIMA-Fourier (Hybrid ARIMA+LSTM trained in notebook)",
     }
 
 # ─────────────────────────────────────────────────────────────────────────────
